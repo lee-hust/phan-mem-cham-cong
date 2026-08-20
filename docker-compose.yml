@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  chamcong-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: chamcong-service
+    container_name: chamcong-service
+    env_file:
+      - .env
+    depends_on:
+      - postgres
+    ports:
+      - "${PORT:-8080}:8080"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "10"
+    mem_limit: 1g
+    restart: always
+    networks:
+      - chamcong
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: chamcong-postgres
+    environment:
+      POSTGRES_DB: chamcong
+      POSTGRES_USER: ${POSTGRESQL_USERNAME:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRESQL_PASSWORD:-123456}
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "5432:5432"
+    volumes:
+      - chamcong-pgdata:/var/lib/postgresql/data
+    restart: always
+    networks:
+      - chamcong
+
+volumes:
+  chamcong-pgdata:
+
+networks:
+  chamcong:
+    driver: bridge

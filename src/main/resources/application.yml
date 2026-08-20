@@ -1,0 +1,228 @@
+# ---------------------------------------------------------------------
+# Phần mềm chấm công - cấu hình chung
+# Bí mật (mật khẩu DB, JWT secret) đặt qua biến môi trường, KHÔNG commit vào git
+# ---------------------------------------------------------------------
+spring:
+  application:
+    name: CHAM-CONG-SERVICE
+
+  config:
+    # Nap bien moi truong tu file .env o thu muc chay ung dung (neu co)
+    import: optional:file:.env[.properties]
+
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+
+  datasource:
+    url: ${POSTGRESQL_DATABASE_URL:${DB_URL:jdbc:postgresql://localhost:5432/chamcong}}
+    username: ${POSTGRESQL_USERNAME:${DB_USER:postgres}}
+    password: ${POSTGRESQL_PASSWORD:${DB_PASSWORD:123456}}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      pool-name: chamcong-pool
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+
+  jpa:
+    hibernate:
+      ddl-auto: validate        # KHÔNG BAO GIỜ đổi thành update / create
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 100
+          time_zone: Asia/Ho_Chi_Minh
+        order_inserts: true
+        order_updates: true
+        query:
+          in_clause_parameter_padding: true
+        format_sql: false
+
+  flyway:
+    enabled: true
+    # Nguon that cua migration la services/chamcong/migrations/ (chuan demo-service).
+    # Maven dong goi thu muc do vao classpath duoi db/migration - xem <resources> trong pom.xml.
+    locations: classpath:db/migration
+    schemas: sys,org,att,pay
+    default-schema: sys
+    baseline-on-migrate: true
+    # Neu schema sys DA co bang (do chay tay V1-V4 trong DBeaver truoc do), Flyway se
+    # danh dau moc tai version 4 va KHONG chay lai V1-V4 -> tranh loi "relation already exists".
+    # Neu database con trong, Flyway bo qua moc nay va chay day du V1 -> V4.
+    baseline-version: ${FLYWAY_BASELINE_VERSION:4}
+    validate-on-migrate: true
+
+  batch:
+    jdbc:
+      initialize-schema: always
+    job:
+      enabled: false            # job chạy theo scheduler, không chạy lúc khởi động
+
+  jackson:
+    time-zone: Asia/Ho_Chi_Minh
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 30MB
+
+  threads:
+    virtual:
+      enabled: true             # Java 21 virtual thread cho ingest đồng thời
+
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=2000,expireAfterWrite=10m
+
+server:
+  port: ${PORT:${SERVER_PORT:8080}}
+  forward-headers-strategy: framework
+  compression:
+    enabled: true
+  error:
+    include-message: always
+    include-stacktrace: never
+
+# ---------------------------------------------------------------------
+# Tham số ứng dụng
+# ---------------------------------------------------------------------
+app:
+  timezone: Asia/Ho_Chi_Minh
+  default-company-id: 1
+
+  jwt:
+    secret: ${JWT_SECRET}                 # tối thiểu 32 ký tự
+    issuer: chamcong
+    access-token-minutes: 30
+    refresh-token-days: 14
+
+  security:
+    max-failed-login: 5
+    lock-minutes: 15
+    password-min-length: 8
+    cors-allowed-origins: ${CORS_ORIGINS:http://localhost:3000}
+
+  storage:
+    type: LOCAL                           # LOCAL | S3 | MINIO
+    base-path: ${STORAGE_PATH:/var/chamcong/files}
+    public-url-prefix: /files
+
+  attendance:
+    # Các giá trị dưới đây là MẶC ĐỊNH khởi tạo; giá trị thực tế đọc từ bảng sys.config
+    duplicate-window-seconds: 60
+    pair-strategy: FIRST_LAST             # FIRST_LAST | PAIRWISE
+    night-start: "22:00"
+    night-end: "06:00"
+    rounding-minutes: 1
+    rounding-mode: FLOOR                  # FLOOR | CEIL | HALF_UP
+    recalc-days-back: 7
+    missing-punch-policy: FLAG            # FLAG | ABSENT
+
+  device:
+    sync-cron: "0 */5 * * * *"            # mỗi 5 phút
+    connect-timeout-ms: 5000
+    read-timeout-ms: 15000
+
+  scheduler:
+    enabled: true
+    # Cron 6 trường của Spring (có trường giây), múi giờ Asia/Ho_Chi_Minh
+    daily-calc-cron: "0 30 0 * * *"            # 00:30 hằng ngày - tính lại N ngày gần nhất
+    realtime-calc-cron: "0 */15 * * * *"       # mỗi 15 phút - tính công ngày hôm nay
+    simulation-daily-cron: "0 5 0 * * *"       # 00:05 - sinh punch mô phỏng ngày hôm trước
+    monthly-closing-cron: "0 0 2 1 * *"        # 02:00 ngày 01 - tổng hợp bảng công + tính lương
+    monthly-report-cron: "0 30 2 1 * *"        # 02:30 ngày 01 - dựng báo cáo tháng trước
+    yearly-report-cron: "0 0 3 1 1 *"          # 03:00 ngày 01/01 - dựng báo cáo năm vừa qua
+    roster-generate-cron: "0 0 1 25 * *"       # 01:00 ngày 25
+    leave-accrual-cron: "0 10 0 1 1 *"         # 00:10 ngày 01/01
+    approval-sla-cron: "0 0 * * * *"           # mỗi giờ
+    outbox-relay-cron: "*/10 * * * * *"        # mỗi 10 giây
+    partition-maintenance-cron: "0 0 2 1 * *"  # 02:00 ngày 01
+    recalc-days-back: 7
+
+  # Runner sinh dữ liệu chấm công mô phỏng - CHỈ dùng cho môi trường thử nghiệm.
+  # Bật cờ này trên môi trường thật sẽ ghi hàng triệu bản ghi rác vào bảng chấm công.
+  simulation:
+    enabled: false
+    employee-target: 2000
+    batch-size: 1000
+    random-seed: 20260820
+    late-probability: 0.12
+    early-leave-probability: 0.07
+    absent-probability: 0.02
+    leave-probability: 0.04
+    overtime-probability: 0.18
+    missing-punch-probability: 0.015
+    max-late-minutes: 45
+    max-early-leave-minutes: 40
+    max-overtime-minutes: 180
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: method
+  api-docs:
+    path: /v3/api-docs
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when-authorized
+
+logging:
+  level:
+    root: INFO
+    vn.cty.chamcong: DEBUG
+    org.hibernate.SQL: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+
+---
+spring:
+  config:
+    activate:
+      on-profile: dev
+  jpa:
+    properties:
+      hibernate:
+        format_sql: true
+app:
+  simulation:
+    # BAT o profile dev de chay thu runner sinh du lieu.
+    # Profile prod khong khai bao khoa nay nen van lay mac dinh false o khoi cau hinh chung.
+    # Muon tat: doi true thanh false, hoac dat bien moi truong SIMULATION_ENABLED=false.
+    enabled: ${SIMULATION_ENABLED:true}
+  jwt:
+    # Chi dung cho may local; prod bat buoc dat bien moi truong JWT_SECRET
+    # Chuoi nay CO Y la gia - chi de app chay duoc tren may local ma khong phai dat bien
+    # moi truong. No khong phai bi mat, dung no o bat ky moi truong nao khac la tu mo cua
+    # cho nguoi khac ky token gia. Prod bat buoc dat JWT_SECRET (xem khoi cau hinh chung).
+    secret: ${JWT_SECRET:local-dev-only-not-a-secret-please-change-me-0000}
+logging:
+  level:
+    org.hibernate.SQL: DEBUG
+    org.hibernate.orm.jdbc.bind: TRACE
+
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+logging:
+  level:
+    root: WARN
+    vn.cty.chamcong: INFO
+server:
+  error:
+    include-message: never
