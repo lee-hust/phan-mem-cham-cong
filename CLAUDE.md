@@ -3,10 +3,12 @@
 Tài liệu luật xử lý và quy ước kỹ thuật của dự án. Mọi thay đổi code phải tuân thủ file này.
 Khi luật nghiệp vụ thay đổi, **sửa file này trước, sửa code sau**.
 
-- Stack: Java 21 · Spring Boot 3.5 · PostgreSQL 16 (`chamcong`) · Flyway · IntelliJ IDEA 2026.2.1
+- Stack: Java 21 · Spring Boot 3.5 · PostgreSQL 16 (`chamcong`) · Flyway · ShedLock 6.9 · IntelliJ IDEA 2026.2.1
 - Kiến trúc: layer-first phẳng theo chuẩn demo-service (xem `docs/CONVENTIONS.md`) — chi tiết `docs/01-backend-architecture.md`
 - Sơ đồ luồng: `docs/02-workflows.md` (bản render `docs/workflows.html`)
-- Schema: `services/chamcong/migrations/V1..V5__*.sql` — Maven đóng gói vào classpath `db/migration`
+- Job theo lịch, runner sinh dữ liệu, báo cáo: **mục 13** và `docs/03-jobs-and-reports.md`
+- Schema: `services/chamcong/migrations/V1..V7__*.sql` — Maven đóng gói vào classpath `db/migration`
+- Lịch sử tái cấu trúc: `docs/MIGRATION-PLAN.md`, `docs/RESTRUCTURE-REPORT.md`
 
 ---
 
@@ -426,10 +428,16 @@ bằng khoản `ADJUST_PREV_PERIOD`.
 | Bảng, cột DB | `snake_case`, tiếng Anh | `attendance_daily`, `late_minutes` |
 | Entity | `PascalCase` số ít | `AttendanceDaily` |
 | Repository | `<Entity>Repository` | `AttendanceDailyRepository` |
-| Service | `<Nghiệp vụ>Service` | `DailyCalculationService` |
-| DTO | `<X>Request` / `<X>Response` | `LeaveCreateRequest` |
+| Service | interface `<Nghiệp vụ>Service` + lớp `<Nghiệp vụ>ServiceImpl` mang `@Service` | `DailyCalculationService` / `DailyCalculationServiceImpl` |
+| Payload vào | `<X>Dto`, đặt ở `app/dtos` | `EmployeeCreateDto` |
+| Tham số lọc | `<X>Param`, đặt ở `app/dtos/filter` | `ReportFilterParam` |
+| Payload ra | `<X>Response`, đặt ở `app/response` | `PayslipResponse` |
+| Phân trang | `ResponsePage<T, S>` — thân `data` + `metaData` | — |
 | Enum | `UPPER_SNAKE`, khớp giá trị CHECK trong DB | `MISSING_PUNCH` |
-| Endpoint | `kebab-case`, danh từ số nhiều | `/api/v1/leave-requests` |
+| Hằng lỗi | `ErrorMessageOm.<TÊN>` (thông điệp + `HttpStatus`) | `LEAVE_BALANCE_EXCEEDED` |
+| Endpoint | `kebab-case`, **danh từ số ít** | `/api/v1/employee`, `/api/v1/report` |
+| Hành động không-CRUD | tiền tố gạch dưới `_` | `POST /api/v1/timesheet/_recalculate` |
+| Job theo lịch | `<Phạm vi>Scheduler` ở `app/schedulers`, tên khoá là hằng `JOB_*` | `ReportScheduler`, `JOB_MONTHLY_REPORT` |
 | Mã đơn | `<prefix><yyMM>-<seq4>` | `NP2608-0142`, `TC2608-0031` |
 
 Comment và message lỗi hướng người dùng viết **tiếng Việt có dấu**;
@@ -437,11 +445,25 @@ tên biến, tên bảng, log kỹ thuật viết **tiếng Anh không dấu**.
 
 ### 9.2 Tầng và transaction
 
-- `@Transactional` **chỉ** đặt ở tầng `application` (Service). Không đặt ở Controller hay Repository.
+- `@Transactional` **chỉ** đặt ở tầng service (`domain/services/impl`). Không đặt ở Controller hay Repository.
 - Đọc thuần: `@Transactional(readOnly = true)`.
 - Controller không chứa logic nghiệp vụ, chỉ validate DTO và uỷ quyền.
-- Entity **không** rò rỉ ra ngoài Controller — luôn map sang DTO bằng MapStruct.
+- Entity **không** rò rỉ ra ngoài Controller — chuyển sang `*Response` bằng **hàm ánh xạ tường minh**
+  (static factory, hoặc lambda truyền vào `ResponsePage`). Cố ý không dùng ánh xạ ngầm theo tên
+  trường: entity có quan hệ lazy và có số liệu tiền lương, map nhầm một trường là sai tiền mà
+  không ai thấy.
 - `open-in-view: false`; nạp quan hệ bằng `JOIN FETCH` hoặc `@EntityGraph`, cấm N+1.
+- **Bẫy self-invocation.** Gọi một phương thức `@Transactional` bằng `this.foo()` ngay trong cùng
+  lớp thì proxy Spring bị bỏ qua và **không transaction nào được mở** — code chạy, không báo lỗi,
+  chỉ là mất tính nguyên tử. Vòng lặp cần mỗi vòng một transaction riêng phải dùng
+  `TransactionTemplate` đặt `PROPAGATION_REQUIRES_NEW` (xem `BulkAttendanceCalculationServiceImpl`).
+- Ghi hàng loạt (hàng trăm nghìn dòng) đi bằng `JdbcTemplate.batchUpdate`, không đi qua JPA.
+  Khi gọi `jdbcTemplate.query(sql, handler, args)` **bắt buộc ép kiểu** `(RowCallbackHandler)`;
+  không ép thì trình biên dịch báo *reference to query is ambiguous* — Java chọn overload cho
+  lambda ngầm chỉ dựa vào **số tham số**, nên cả lambda dạng khối cũng nhập nhằng.
+- Lọc động (tham số có thể null, nhất là enum) viết bằng **JPA Specification**. Không viết
+  `@Query` kiểu `(:param IS NULL OR e.x = :param)`: Hibernate 6 không suy được kiểu của tham số
+  enum và câu truy vấn nổ **lúc chạy**, không phải lúc biên dịch.
 
 ### 9.3 Xử lý lỗi
 
@@ -456,7 +478,7 @@ throw new ExceptionOm(ErrorMessageOm.LEAVE_BALANCE_EXCEEDED,
 { "type":"/errors/leave-balance-exceeded", "title":"Không đủ ngày phép",
   "status":409, "errorCode":"LEAVE_BALANCE_EXCEEDED",
   "detail":"Số ngày phép còn lại (1.5) không đủ cho đơn 3.0 ngày",
-  "instance":"/api/v1/leave-requests/88/submit" }
+  "instance":"/api/v1/leave-request/88/_submit" }
 ```
 
 Mapping: `400` dữ liệu sai · `401` chưa đăng nhập · `403` không đủ quyền/ngoài data scope ·
@@ -464,9 +486,16 @@ Mapping: `400` dữ liệu sai · `401` chưa đăng nhập · `403` không đ�
 
 ### 9.4 Migration
 
-- Mọi thay đổi schema đi qua Flyway: `V<n>__mo_ta_ngan.sql`, không sửa file đã chạy.
+- Mọi thay đổi schema đi qua Flyway: `V<n>__mo_ta_ngan.sql`. Bản mới nhất là **V7**; file kế tiếp
+  phải là `V8__`.
+- **File migration đã chạy là bất khả xâm phạm.** Flyway lưu checksum CRC32 nội dung file trong
+  `flyway_schema_history`. Sửa một ký tự — kể cả comment, kể cả khoảng trắng cuối dòng — làm ứng
+  dụng **không khởi động được** với `Validate failed: Migration checksum mismatch`. Muốn thay đổi
+  thì viết file `V<n+1>__` mới. `V7__drop_dead_simulation_config.sql` tồn tại đúng vì lý do này.
 - `spring.jpa.hibernate.ddl-auto: validate` — **không bao giờ** `update` hay `create`.
 - Đổi tên/xoá cột: tách 2 lần phát hành (thêm cột mới → chuyển dữ liệu → xoá cột cũ).
+- Cột `jsonb` phải ánh xạ bằng `@JdbcTypeCode(SqlTypes.JSON)`. Để `String` trần thì Hibernate gửi
+  `varchar`, PostgreSQL từ chối, và lỗi rơi **trước khi** thân phương thức chạy.
 
 ---
 
@@ -507,22 +536,38 @@ Engine tính công phải có test cho toàn bộ các tình huống dưới đ�
 ## 11. Việc thường làm
 
 ```bash
-# Chạy migration thủ công trong DBeaver: mở database chamcong, chạy lần lượt V1 → V4
-
-# Chạy app
+# Chạy app (Flyway tự chạy V1 → V7 lúc khởi động)
 ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
 
 # Test
 ./mvnw test                                   # unit
 ./mvnw verify -Pintegration                   # tích hợp (Testcontainers)
 
-# Tạo migration mới
-# → services/chamcong/migrations/V6__them_bang_x.sql
+# Tạo migration mới — KHÔNG sửa V1..V7, chỉ thêm file mới
+# → services/chamcong/migrations/V8__them_bang_x.sql
 
-# Tính lại công thủ công
-curl -X POST localhost:8080/api/v1/timesheet/recalculate \
-     -H "Authorization: Bearer $TOKEN" \
+# Lấy token
+TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login \
+        -H 'Content-Type: application/json' \
+        -d '{"username":"admin","password":"Admin@123"}' | jq -r .accessToken)
+
+# Tính lại công thủ công (chú ý tiền tố _ của hành động không-CRUD)
+curl -X POST localhost:8080/api/v1/timesheet/_recalculate \
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
      -d '{"employeeIds":[101],"from":"2026-08-01","to":"2026-08-19"}'
+
+# Sinh dữ liệu chấm công mô phỏng (chỉ profile dev, phải bật app.simulation.enabled)
+curl -X POST localhost:8080/api/v1/simulation/_run \
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"from":"2026-08-01","to":"2026-08-24"}'
+
+# Chạy trọn chuỗi một tháng: tính công → tổng hợp → chốt kỳ → tính lương → dựng báo cáo
+curl -X POST localhost:8080/api/v1/job/_run-month-pipeline \
+     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"year":2026,"month":8}'
+
+# Xem nhật ký job
+curl -s "localhost:8080/api/v1/job?status=FAILED" -H "Authorization: Bearer $TOKEN"
 ```
 
 ---
@@ -539,3 +584,94 @@ curl -X POST localhost:8080/api/v1/timesheet/recalculate \
 - Không sửa dòng cấu hình pháp lý cũ — chỉ thêm dòng mới với `effective_from` mới.
 - Không log dữ liệu nhạy cảm (lương, CCCD, toạ độ GPS) ở mức INFO.
 - Không tự sinh punch thay nhân viên (trừ `source = 'ADMIN'` có audit và lý do).
+- **Không sửa file migration đã chạy** — checksum lệch làm app chết lúc khởi động (mục 9.4).
+- **Không bật runner mô phỏng ngoài môi trường dev.** `app.simulation.enabled` mặc định `false`;
+  bật ở môi trường thật là tự tay đổ dữ liệu chấm công giả vào bảng lương.
+- Không gọi phương thức `@Transactional` bằng `this.` trong cùng lớp (mục 9.2).
+- Không viết `@Query` lọc động kiểu `(:param IS NULL OR ...)` với tham số enum — dùng Specification.
+- Không bỏ `@SchedulerLock` khi thêm job mới: chạy nhiều instance thì job chạy song song và
+  báo cáo bị cộng trùng.
+- Không để job ghi báo cáo bằng `INSERT` trần — luôn `ON CONFLICT ... DO UPDATE` để chạy lại
+  cho ra cùng một kết quả.
+
+---
+
+## 13. Job theo lịch, runner sinh dữ liệu và báo cáo
+
+Chi tiết đầy đủ ở `docs/03-jobs-and-reports.md`. Mục này giữ phần luật buộc phải nhớ khi sửa code.
+
+### 13.1 Nguyên tắc
+
+1. **Mọi job đều idempotent.** Chạy lại một job trên cùng một kỳ phải cho đúng kết quả cũ.
+   Bảng báo cáo ghi bằng `ON CONFLICT (company_id, scope_type, scope_id, period_type, period_key)
+   DO UPDATE`, không bao giờ `INSERT` trần rồi tính cộng dồn.
+2. **Mọi job đều có khoá phân tán.** `@SchedulerLock` (ShedLock, bảng `sys.shedlock`, dùng
+   `usingDbTime()`). Thiếu khoá thì hai instance chạy song song và số liệu bị cộng trùng.
+3. **Mọi job đều ghi nhật ký.** `JobExecutionService.run(...)` bọc thân job, ghi
+   `sys.job_execution` với `job_params` (jsonb), trạng thái `RUNNING/SUCCESS/FAILED` và thông điệp
+   lỗi. Job nào không đi qua đây coi như không tồn tại khi đi tìm nguyên nhân sự cố.
+4. **`scope_id = 0` nghĩa là phạm vi toàn công ty.** Không dùng `NULL` — `NULL` làm ràng buộc
+   `UNIQUE` mất tác dụng và `ON CONFLICT` không bắt được dòng cũ.
+5. **Job báo cáo không tự tính lại công.** Nó chỉ đọc số đã chốt. Muốn số mới thì chạy lại chuỗi
+   từ bước tính công.
+
+### 13.2 Lịch chạy
+
+Múi giờ mọi cron là `Asia/Ho_Chi_Minh`. Cron đều đọc từ `app.scheduler.*` nên đổi được bằng
+biến môi trường, không phải sửa code.
+
+| Job | Cron mặc định | Việc làm |
+|---|---|---|
+| `DailyCalcJob` | `0 30 0 * * *` | tính lại công `recalc-days-back` ngày gần nhất (mặc định 7) |
+| `RealtimeCalcJob` | `0 */15 * * * *` | tính công trong ngày hiện tại |
+| `SimulationDailyJob` | `0 5 0 * * *` | sinh chấm công giả cho hôm qua — **chỉ chạy khi `app.simulation.enabled = true`** |
+| `MonthlyClosingJob` | `0 0 2 1 * *` | tháng trước: tính lại công → tổng hợp → chốt kỳ → tính lương |
+| `MonthlyReportJob` | `0 30 2 1 * *` | dựng báo cáo tháng trước ở cả ba cấp |
+| `YearlyReportJob` | `0 0 3 1 1 *` | dựng báo cáo cả năm trước |
+| `PartitionMaintenanceJob` | `0 0 2 1 * *` | tạo sẵn partition `att.raw_punch` cho ba tháng tới |
+| `StaleJobCleanupJob` | `0 15 * * * *` | đánh dấu `FAILED` cho bản ghi `RUNNING` treo quá lâu |
+
+`MonthlyClosingJob` chạy **trước** `MonthlyReportJob` 30 phút, và đây là ràng buộc thật:
+đảo thứ tự thì báo cáo lương dựng trên kỳ chưa chốt.
+
+### 13.3 Ba cấp phạm vi báo cáo
+
+`att.report_attendance` và `pay.report_payroll` cùng dùng khoá
+`(company_id, scope_type, scope_id, period_type, period_key)`:
+
+- `scope_type = EMPLOYEE` → `scope_id` là `employee_id`
+- `scope_type = DEPARTMENT` → `scope_id` là `department_id`
+- `scope_type = COMPANY` → `scope_id = 0`
+- `period_type = MONTH` → `period_key` dạng `2026-08`; `period_type = YEAR` → `2026`
+
+Gộp lên cấp phòng ban phải dùng **`LEFT JOIN org.department` + `COALESCE(department_id, 0)`**.
+Dùng `INNER JOIN` thì nhân viên chưa gán phòng ban biến mất khỏi tổng công ty và số liệu hụt
+mà không có cảnh báo nào.
+
+### 13.4 Runner sinh dữ liệu (`SimulationService`)
+
+Chỉ dành cho môi trường thử nghiệm: sinh nhân viên, roster, punch vào/ra, và đơn nghỉ phép
+`ANNUAL` đã duyệt, theo các xác suất trong `app.simulation.*`.
+
+- Cờ chặn: `app.simulation.enabled`, **mặc định `false`**. Tắt thì mọi lời gọi bị từ chối 403.
+- Sinh ngẫu nhiên phải **trộn hạt** (murmur3 finalizer) trước khi đưa vào `Random`.
+  `new Random(seed + employeeId)` cho các hạt gần nhau, mà `java.util.Random` là LCG:
+  hạt tuyến tính gần nhau sinh ra lần rút đầu tiên tương quan với nhau, tức là toàn bộ tỷ lệ
+  đi muộn/vắng lệch hẳn khỏi tham số cấu hình.
+- Ghi punch và đơn nghỉ bằng CTE `WITH r AS (INSERT ... RETURNING id) INSERT ... SELECT FROM r`
+  để đơn nghỉ và các ngày của đơn luôn đi cùng nhau trong một câu lệnh.
+- `loadShifts()` bắt buộc phải thấy đủ mã ca `HC, CA1, CA2, CA3`. Thiếu thì ném lỗi ngay,
+  **không** trả `null` — trả `null` làm hàng chục nghìn ngày bị ghi nhầm thành `ABSENT`.
+
+### 13.5 API vận hành
+
+| Endpoint | Việc |
+|---|---|
+| `GET /api/v1/job` | nhật ký job, lọc theo `jobName`, `status`, khoảng thời gian |
+| `POST /api/v1/job/_run-month-pipeline` | chạy trọn chuỗi một tháng |
+| `POST /api/v1/job/_recalculate-attendance` · `_build-timesheet-summary` · `_lock-timesheet-period` · `_calculate-payroll` · `_build-report` | chạy tay từng bước |
+| `GET /api/v1/report/attendance/company/{periodKey}` · `/payroll/company/{periodKey}` · `/attendance/department/{periodKey}` · `/attendance/late-ranking/{periodKey}` | tra cứu số đã dựng |
+| `POST /api/v1/simulation/_seed-employees` · `_run` · `_run-year` | sinh dữ liệu thử |
+
+Các endpoint tra cứu **chỉ đọc bảng báo cáo**, không tính lại. Số ra rỗng nghĩa là job dựng
+báo cáo chưa chạy cho kỳ đó, không phải kỳ đó không có dữ liệu.

@@ -298,5 +298,29 @@
                 </plugins>
             </build>
         </profile>
+        <!--
+          Test tich hop: chay bang  ./mvnw verify -Pintegration   (can Docker dang chay).
+          Surefire trong `mvn test` KHONG nhat file *IT.java, nen vong lap test nhanh
+          (39 ca engine, thuan trong bo nho) van khong can Docker.
+        -->
+        <profile>
+            <id>integration</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <goals>
+                                    <goal>integration-test</goal>
+                                    <goal>verify</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 </project>
